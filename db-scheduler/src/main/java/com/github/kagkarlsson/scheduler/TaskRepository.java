@@ -84,6 +84,17 @@ public interface TaskRepository {
       Instant lastFailure,
       int consecutiveFailures);
 
+  /**
+   * Atomically reschedules an existing execution if it exists and is not currently picked/running.
+   *
+   * <p>Returns {@code false} if the execution does not exist, or if it is currently picked/running.
+   *
+   * @param taskInstanceId the task instance to reschedule
+   * @param rescheduleUpdate the reschedule update
+   * @return true if the execution was rescheduled, false otherwise
+   */
+  boolean tryReschedule(TaskInstanceId taskInstanceId, RescheduleUpdate rescheduleUpdate);
+
   Optional<Execution> pick(Execution e, Instant timePicked);
 
   List<Execution> getDeadExecutions(Instant olderThan);

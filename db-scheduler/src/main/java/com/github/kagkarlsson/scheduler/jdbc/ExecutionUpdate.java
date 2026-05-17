@@ -32,8 +32,8 @@ import org.slf4j.LoggerFactory;
 class ExecutionUpdate {
   private static final Logger LOG = LoggerFactory.getLogger(ExecutionUpdate.class);
 
-  private final Long versionToUpdate;
   private final TaskInstanceId taskInstance;
+  @Nullable private final Long versionToUpdate;
   @Nullable private NewValue<byte[]> taskData;
   @Nullable private NewValue<Instant> executionTime;
   @Nullable private NewValue<Boolean> picked;
@@ -44,14 +44,18 @@ class ExecutionUpdate {
   @Nullable private NewValue<Instant> lastHeartbeat;
   @Nullable private final NewValue<Long> version;
 
-  ExecutionUpdate(TaskInstanceId taskInstance, Long versionToUpdate) {
+  ExecutionUpdate(TaskInstanceId taskInstance, @Nullable Long versionToUpdate) {
     this.taskInstance = taskInstance;
     this.versionToUpdate = versionToUpdate;
-    this.version = new NewValue<>(versionToUpdate + 1);
+    this.version = versionToUpdate == null ? null : new NewValue<>(versionToUpdate + 1);
   }
 
   static ExecutionUpdate forExecution(Execution execution) {
     return new ExecutionUpdate(execution.taskInstance, execution.version);
+  }
+
+  static ExecutionUpdate forTaskInstanceId(TaskInstanceId taskInstanceId) {
+    return new ExecutionUpdate(taskInstanceId, null);
   }
 
   ExecutionUpdate executionTime(@Nullable Instant executionTime) {
@@ -97,6 +101,94 @@ class ExecutionUpdate {
   void updateSingle(JdbcConfig jdbcConfig) {
     var updates = new ArrayList<ColumnUpdate>();
 
+    addUpdates(jdbcConfig, updates);
+
+    if (updates.isEmpty()) {
+      return;
+    }
+
+    String query =
+        "UPDATE "
+            + jdbcConfig.tableName()
+            + " SET "
+            + updates.stream().map(u -> u.column + " = ?").collect(joining(", "))
+            + " WHERE task_name = ? AND task_instance = ? AND version = ?";
+
+    LOG.debug("ExecutionUpdate query: {}", query);
+    int updatedRows =
+        jdbcConfig
+            .runner()
+            .execute(
+                query,
+                ps -> {
+                  int index = 1;
+                  for (ColumnUpdate update : updates) {
+                    update.setter.setParameter(ps, index++);
+                  }
+                  ps.setString(index++, taskInstance.getTaskName());
+                  ps.setString(index++, taskInstance.getId());
+                  ps.setLong(index, versionToUpdate);
+                });
+    if (updatedRows != 1) {
+      throw new ExecutionException(
+          "Expected one execution to be updated, but updated " + updatedRows + ". Indicates a bug.",
+          taskInstance.getTaskName(),
+          taskInstance.getId(),
+          versionToUpdate);
+    }
+  }
+
+  boolean updateSingleIfNotPicked(JdbcConfig jdbcConfig) {
+    var updates = new ArrayList<ColumnUpdate>();
+
+    addUpdates(jdbcConfig, updates);
+
+    if (updates.isEmpty()) {
+      return false;
+    }
+
+    String query =
+        "UPDATE "
+            + jdbcConfig.tableName()
+            + " SET "
+            + updates.stream().map(u -> u.column + " = ?").collect(joining(", "))
+            + " WHERE task_name = ? AND task_instance = ? AND picked = ?";
+
+    LOG.debug("ExecutionUpdate query: {}", query);
+
+    int updatedRows =
+        jdbcConfig
+            .runner()
+            .execute(
+                query,
+                ps -> {
+                  int index = 1;
+                  for (ColumnUpdate update : updates) {
+                    update.setter.setParameter(ps, index++);
+                  }
+                  ps.setString(index++, taskInstance.getTaskName());
+                  ps.setString(index++, taskInstance.getId());
+                  ps.setBoolean(index, false);
+                });
+
+    if (updatedRows == 0) {
+      return false;
+    }
+
+    if (updatedRows > 1) {
+      throw new ExecutionException(
+          "Expected at most one execution to be updated, but updated "
+              + updatedRows
+              + ". Indicates a bug.",
+          taskInstance.getTaskName(),
+          taskInstance.getId(),
+          versionToUpdate);
+    }
+
+    return true;
+  }
+
+  private void addUpdates(JdbcConfig jdbcConfig, List<ColumnUpdate> updates) {
     addIfSet(
         executionTime,
         "execution_time",
@@ -132,40 +224,6 @@ class ExecutionUpdate {
         (ps, index) -> jdbcConfig.customization().setInstant(ps, index, lastHeartbeat.value));
     addIfSet(
         version, "version", updates, (ps, index) -> ps.setLong(index, throwIfNull(version.value)));
-
-    if (updates.isEmpty()) {
-      return;
-    }
-
-    String query =
-        "UPDATE "
-            + jdbcConfig.tableName()
-            + " SET "
-            + updates.stream().map(u -> u.column + " = ?").collect(joining(", "))
-            + " WHERE task_name = ? AND task_instance = ? AND version = ?";
-
-    LOG.debug("ExecutionUpdate query: {}", query);
-    int updatedRows =
-        jdbcConfig
-            .runner()
-            .execute(
-                query,
-                ps -> {
-                  int index = 1;
-                  for (ColumnUpdate update : updates) {
-                    update.setter.setParameter(ps, index++);
-                  }
-                  ps.setString(index++, taskInstance.getTaskName());
-                  ps.setString(index++, taskInstance.getId());
-                  ps.setLong(index, versionToUpdate);
-                });
-    if (updatedRows != 1) {
-      throw new ExecutionException(
-          "Expected one execution to be updated, but updated " + updatedRows + ". Indicates a bug.",
-          taskInstance.getTaskName(),
-          taskInstance.getId(),
-          versionToUpdate);
-    }
   }
 
   private void addIfSet(

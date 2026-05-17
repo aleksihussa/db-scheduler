@@ -207,6 +207,41 @@ public interface SchedulerClient {
   <T> boolean reschedule(SchedulableInstance<T> schedulableInstance);
 
   /**
+   * Atomically updates an existing execution to a new execution-time, if it exists and is not
+   * currently running. If the execution does not exist or is currently running, this method returns
+   * false.
+   *
+   * @param taskInstanceId task-instance to reschedule
+   * @param newExecutionTime the new execution-time
+   * @return true if rescheduled successfully
+   * @see java.time.Instant
+   * @see com.github.kagkarlsson.scheduler.task.TaskInstanceId
+   */
+  boolean tryReschedule(TaskInstanceId taskInstanceId, Instant newExecutionTime);
+
+  /**
+   * Atomically updates an existing execution with a new execution-time and new task-data, if it
+   * exists and is not currently running. If the execution does not exist or is currently running,
+   * this method returns false.
+   *
+   * @param taskInstanceId task-instance to reschedule
+   * @param newExecutionTime the new execution-time
+   * @param newData the new task-data
+   * @return true if rescheduled successfully
+   */
+  <T> boolean tryReschedule(TaskInstanceId taskInstanceId, Instant newExecutionTime, T newData);
+
+  /**
+   * Atomically updates an existing execution with a new execution-time and new task-data, if it
+   * exists and is not currently running. If the execution does not exist or is currently running,
+   * this method returns false.
+   *
+   * @param schedulableInstance the updated instance
+   * @return true if rescheduled successfully
+   */
+  <T> boolean tryReschedule(SchedulableInstance<T> schedulableInstance);
+
+  /**
    * Removes/Cancels an execution.
    *
    * @param taskInstanceId
@@ -572,6 +607,45 @@ public interface SchedulerClient {
       } else {
         LOG.warn("Failed to reschedule task instance: {}", taskInstanceId);
       }
+      return success;
+    }
+
+    @Override
+    public boolean tryReschedule(TaskInstanceId taskInstanceId, Instant newExecutionTime) {
+      return tryReschedule(taskInstanceId, newExecutionTime, null);
+    }
+
+    @Override
+    public <T> boolean tryReschedule(SchedulableInstance<T> schedulableInstance) {
+      return tryReschedule(
+          schedulableInstance.getTaskInstance(),
+          schedulableInstance.getNextExecutionTime(clock.now()),
+          schedulableInstance.getTaskInstance().getData());
+    }
+
+    @Override
+    public <T> boolean tryReschedule(
+        TaskInstanceId taskInstanceId, Instant newExecutionTime, T newData) {
+      RescheduleUpdate.Builder rescheduleUpdate =
+          RescheduleUpdate.toExecutionTime(newExecutionTime)
+              .lastSuccess(null)
+              .lastFailure(null)
+              .consecutiveFailures(0);
+
+      if (newData != null) {
+        rescheduleUpdate.data(newData);
+      }
+
+      boolean success = taskRepository.tryReschedule(taskInstanceId, rescheduleUpdate.build());
+
+      if (success) {
+        schedulerListeners.onExecutionScheduled(taskInstanceId, newExecutionTime);
+      } else {
+        LOG.debug(
+            "Did not reschedule task instance. It either does not exist or is currently picked. task-instance={}",
+            taskInstanceId);
+      }
+
       return success;
     }
 
